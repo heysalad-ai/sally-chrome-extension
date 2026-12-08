@@ -20,6 +20,25 @@
   let currentTask = null;
   let isProcessing = false;
   let overlayElement = null;
+
+  function sallyCatalog() {
+    return globalThis.SallyStores || null;
+  }
+
+  function sallyVariant() {
+    const catalog = sallyCatalog();
+    if (!catalog || typeof catalog.variantForUrl !== 'function') return null;
+    return catalog.variantForUrl(window.location.href);
+  }
+
+  function moneyPrefix() {
+    const country = currentTask?.country || sallyVariant()?.country;
+    const catalog = sallyCatalog();
+    if (catalog && typeof catalog.currencySymbol === 'function') {
+      return catalog.currencySymbol(country);
+    }
+    return country === 'US' ? '$' : '£';
+  }
   
   // Backend AI routing
   const SHOPPING_AGENT_URL = 'https://shopping-agent.heysalad-o.workers.dev';
@@ -236,9 +255,10 @@
     // Handle authentication if needed
     await handleAuthenticationIfNeeded();
     
-    // 🏪 CRITICAL FIX: Navigate to correct store first
-    const targetStore = task.store || 'waitrose'; // Default to Waitrose as requested
-    const navigated = await navigateToCorrectStore(targetStore);
+    // Stay on the open site unless this task explicitly asked to open the saved store.
+    // Country changes are confirmed in the panel; this must not hop aldi.us to aldi.co.uk.
+    const targetStore = task.store;
+    const navigated = targetStore ? await navigateToCorrectStore(targetStore) : false;
     
     if (navigated) {
       // If we navigated, the page will reload and resume from storage
@@ -252,69 +272,6 @@
     setTimeout(() => {
       checkAndProcess();
     }, 2000);
-  }
-
-  /**
-   * Navigate to correct store - CRITICAL FIX
-   */
-  async function navigateToCorrectStore(requestedStore) {
-    const currentHost = window.location.hostname;
-    const targetStore = requestedStore.toLowerCase();
-    
-    console.log('[Sally] 🏪 Requested store:', targetStore, 'Current:', currentHost);
-    
-    // Store mapping
-    const storeHosts = {
-      'waitrose': 'waitrose.com',
-      'tesco': 'tesco.com', 
-      'sainsburys': 'sainsburys.co.uk',
-      'asda': 'asda.com',
-      'ocado': 'ocado.com',
-      'morrisons': 'morrisons.com',
-      'aldi': 'aldi.co.uk'
-    };
-    
-    let targetHost = storeHosts[targetStore];
-    
-    if (!targetHost) {
-      console.log('[Sally] ⚠️ Unknown store, defaulting to Waitrose');
-      targetHost = 'waitrose.com';
-    }
-    
-    // Check if we're already on the correct store
-    if (currentHost.includes(targetHost.replace('.com', '').replace('.co.uk', ''))) {
-      console.log('[Sally] ✅ Already on correct store');
-      return false; // No navigation needed
-    }
-    
-    // Navigate to correct store
-    const storeUrls = {
-      'waitrose.com': 'https://www.waitrose.com/ecom/shop/',
-      'tesco.com': 'https://www.tesco.com/groceries/',
-      'sainsburys.co.uk': 'https://www.sainsburys.co.uk/gol-ui/',
-      'asda.com': 'https://groceries.asda.com/',
-      'ocado.com': 'https://www.ocado.com/',
-      'morrisons.com': 'https://groceries.morrisons.com/',
-      'aldi.co.uk': 'https://www.aldi.co.uk/'
-    };
-    
-    const targetUrl = storeUrls[targetHost];
-    if (targetUrl) {
-      console.log('[Sally] 🔄 Navigating to correct store:', targetUrl);
-      showToast(`Switching to ${targetStore}...`, 'info');
-      
-      // Save navigation state
-      chrome.storage.local.set({ 
-        lastNavigationTime: Date.now(),
-        targetStore: targetStore,
-        currentTask: currentTask
-      });
-      
-      window.location.href = targetUrl;
-      return true; // Navigation happened
-    }
-    
-    return false;
   }
 
   /**
@@ -568,64 +525,37 @@
   }
   
   /**
-   * 🏪 NEW: Navigate to correct store
+   * Open the task's store only when the page is not already that store and country.
+   * A different country of the same chain (aldi.us vs aldi.co.uk) stays put.
    */
   async function navigateToCorrectStore(requestedStore) {
-    const currentHost = window.location.hostname;
-    const targetStore = requestedStore.toLowerCase();
-    
-    console.log('[Sally] 🏪 Requested store:', targetStore, 'Current:', currentHost);
-    
-    // Store mapping
-    const storeHosts = {
-      'waitrose': 'waitrose.com',
-      'tesco': 'tesco.com', 
-      'sainsburys': 'sainsburys.co.uk',
-      'asda': 'asda.com',
-      'ocado': 'ocado.com',
-      'morrisons': 'morrisons.com',
-      'aldi': 'aldi.co.uk'
-    };
-    
-    let targetHost = storeHosts[targetStore];
-    
-    if (!targetHost) {
-      console.log('[Sally] ⚠️ Unknown store:', targetStore, 'defaulting to Waitrose');
-      targetHost = 'waitrose.com';
-    }
-    
-    // Check if we're already on the correct store
-    if (currentHost.includes(targetHost)) {
-      console.log('[Sally] ✅ Already on correct store');
-      return false; // No navigation needed
-    }
-    
-    // Navigate to correct store
-    const storeUrls = {
-      'waitrose.com': 'https://www.waitrose.com/ecom/shop/',
-      'tesco.com': 'https://www.tesco.com/groceries/',
-      'sainsburys.co.uk': 'https://www.sainsburys.co.uk/gol-ui/',
-      'asda.com': 'https://groceries.asda.com/',
-      'ocado.com': 'https://www.ocado.com/',
-      'morrisons.com': 'https://groceries.morrisons.com/',
-      'aldi.co.uk': 'https://www.aldi.co.uk/'
-    };
-    
-    const targetUrl = storeUrls[targetHost];
-    if (targetUrl) {
-      console.log('[Sally] 🔄 Navigating to correct store:', targetUrl);
-      showToast(`Switching to ${targetStore}...`, 'info');
-      
-      // Save navigation state
-      chrome.storage.local.set({ 
-        lastNavigationTime: Date.now(),
-        targetStore: targetStore
+    const catalog = sallyCatalog();
+    const country = currentTask?.country;
+    const targetStore = String(requestedStore || '').toLowerCase();
+
+    console.log('[Sally] Requested store:', targetStore, 'country:', country, 'current:', window.location.hostname);
+
+    if (catalog && typeof catalog.shouldNavigateAway === 'function' && country) {
+      const decision = catalog.shouldNavigateAway({
+        currentUrl: window.location.href,
+        store: targetStore,
+        country,
+        navigateToStore: currentTask?.navigateToStore === true,
       });
-      
-      window.location.href = targetUrl;
-      return true; // Navigation happened
+      console.log('[Sally] Store navigation decision:', decision.reason);
+      if (!decision.navigate || !decision.url) return false;
+
+      const label = catalog.formatLabel(targetStore, country);
+      showToast(`Opening ${label}...`, 'info');
+      chrome.storage.local.set({
+        lastNavigationTime: Date.now(),
+        targetStore,
+        currentTask,
+      });
+      window.location.href = decision.url;
+      return true;
     }
-    
+
     return false;
   }
   chrome.storage.local.get(['currentTask', 'lastNavigationTime'], (data) => {
@@ -642,11 +572,7 @@
       
       // Also check if we're on a search page
       const currentUrl = window.location.href;
-      const isOnSearchPage = currentUrl.includes('/search') || 
-                             currentUrl.includes('query=') || 
-                             currentUrl.includes('entry=') || 
-                             currentUrl.includes('searchTerm=') ||
-                             currentUrl.includes('/SearchResults/');
+      const isOnSearchPage = isSearchResultsPage(currentUrl);
       
       console.log('[Sally] Time since last navigation:', now - lastNav, 'ms, justNavigated:', justNavigated, 'isOnSearchPage:', isOnSearchPage);
       
@@ -670,7 +596,7 @@
       if (host.includes('ocado.com')) delay = 2500; // Reduced from 4000
       if (host.includes('tesco.com')) delay = 2000; // Reduced from 3500
       if (host.includes('morrisons.com')) delay = 2000;
-      if (host.includes('aldi.co.uk')) delay = 1200; // Aldi is fast
+      if (host.includes('aldi.co.uk') || host.includes('aldi.us')) delay = 1200; // Aldi is fast
       
       console.log('[Sally] Waiting', delay, 'ms for page to render on', host);
       
@@ -741,13 +667,28 @@
   /**
    * Check if current URL is a search results page
    */
+  function isAldiUsSearch(url) {
+    try {
+      const parsed = new URL(url);
+      const host = parsed.hostname.toLowerCase();
+      if (host !== 'aldi.us' && !host.endsWith('.aldi.us')) return false;
+      const path = parsed.pathname.replace(/\/$/, '');
+      return path.endsWith('/store/aldi/s') || parsed.searchParams.has('k');
+    } catch (error) {
+      return false;
+    }
+  }
+
   function isSearchResultsPage(url) {
     // ASDA: /search/query
     // Tesco: /groceries/en-GB/search?query=
     // Sainsbury's: /SearchResults/query
     // Ocado: /search?q=
     // Waitrose: /search?searchTerm=
-    const isSearch = url.includes('/search') || 
+    // Aldi US: /store/aldi/s?k=
+    const isSearch = (sallyCatalog()?.isSearchUrl(url) === true) ||
+           isAldiUsSearch(url) ||
+           url.includes('/search') || 
            url.includes('query=') || 
            url.includes('searchTerm=') ||
            url.includes('/SearchResults/') ||
@@ -774,7 +715,10 @@
     const currentUrl = window.location.href;
     let searchUrl;
     
-    if (host.includes('tesco.com')) {
+    const variant = sallyVariant();
+    if (variant && typeof variant.buildSearchUrl === 'function') {
+      searchUrl = variant.buildSearchUrl(query);
+    } else if (host.includes('tesco.com')) {
       searchUrl = `https://www.tesco.com/groceries/en-GB/search?query=${encodeURIComponent(query)}`;
     } else if (host.includes('sainsburys.co.uk')) {
       searchUrl = `https://www.sainsburys.co.uk/gol-ui/SearchResults/${encodeURIComponent(query)}`;
@@ -792,12 +736,7 @@
     
     if (searchUrl) {
       // Check if we're already on a search page (prevent refresh loop)
-      const isOnSearchPage = currentUrl.includes('/search') || 
-                             currentUrl.includes('query=') || 
-                             currentUrl.includes('?q=') || 
-                             currentUrl.includes('&q=') ||
-                             currentUrl.includes('searchTerm=') ||
-                             currentUrl.includes('/SearchResults/');
+      const isOnSearchPage = isSearchResultsPage(currentUrl);
       
       if (isOnSearchPage) {
         // Extract current search term from URL
@@ -806,6 +745,7 @@
           const urlObj = new URL(currentUrl);
           currentSearchTerm = urlObj.searchParams.get('query') || 
                               urlObj.searchParams.get('q') ||  // Ocado uses ?q=
+                              urlObj.searchParams.get('k') ||  // Aldi US uses ?k=
                               urlObj.searchParams.get('searchTerm') || 
                               currentUrl.split('/SearchResults/')[1]?.split('?')[0] ||
                               currentUrl.split('/search/')[1]?.split('?')[0] || '';
@@ -1156,7 +1096,8 @@
    */
   function findProducts() {
     const host = window.location.hostname;
-    let selectors = [];
+    const variant = sallyVariant();
+    let selectors = variant?.productSelectors ? variant.productSelectors.slice() : [];
     
     // Use store-specific selectors first
     if (host.includes('asda.com')) {
@@ -1274,6 +1215,17 @@
       }
     }
     
+    if (host.includes('aldi.us')) {
+      const addButtons = document.querySelectorAll(
+        'button[aria-label*="Add to cart"], button[aria-label*="Add to Cart"]'
+      );
+      const cards = Array.from(addButtons)
+        .map((button) => button.closest('li, article, [data-testid], div'))
+        .filter(Boolean);
+      const unique = [...new Set(cards)];
+      if (unique.length > 0) return unique;
+    }
+
     return [];
   }
   
@@ -1390,12 +1342,14 @@
         '[class*="fop-price"]',
         '[class*="product-price"]:not([class*="unit"])'
       ];
-    } else if (host.includes('aldi.co.uk')) {
-      // Aldi: Main price
+    } else if (host.includes('aldi.co.uk') || host.includes('aldi.us')) {
+      // Aldi UK and Aldi US (Instacart storefront): main price, not the unit price
       priceSelectors = [
         '.product-tile__price',
         '[class*="product-tile__price"]',
         '.product-card__price',
+        '[data-testid*="price"]',
+        '[aria-label*="Current price"]',
         '[class*="price"]:not([class*="unit"])'
       ];
     } else {
@@ -1442,18 +1396,18 @@
           // Extract price - handle formats like "£1.50", "1.50", "£1", "Now £1.50"
           // Also handle pence format like "50p"
           const penceMatch = text.match(/(\d+)p\b/i);
-          if (penceMatch && !text.includes('£')) {
+          if (penceMatch && !text.includes('£') && !text.includes('$')) {
             // Price in pence only (e.g., "50p")
             price = parseInt(penceMatch[1], 10) / 100;
             console.log('[Sally] Found price (pence): £' + price.toFixed(2), 'from:', text.trim().substring(0, 30));
             break;
           }
           
-          // Standard pound format - get the FIRST price (usually the main price)
-          const match = text.match(/£\s*([\d]+(?:\.[\d]{1,2})?)/);
+          // Main price, pounds or dollars. Take the first amount.
+          const match = text.match(/([£$])\s*([\d]+(?:\.[\d]{1,2})?)/);
           if (match) {
-            price = parseFloat(match[1]);
-            console.log('[Sally] Found price: £' + price.toFixed(2), 'from:', text.trim().substring(0, 30));
+            price = parseFloat(match[2]);
+            console.log('[Sally] Found price:', match[1] + price.toFixed(2), 'from:', text.trim().substring(0, 30));
             break;
           }
           
@@ -1484,10 +1438,10 @@
         // Skip unit prices
         if (lowerText.includes('/kg') || lowerText.includes('/litre') || lowerText.includes('per ')) continue;
         
-        const match = text.match(/£\s*([\d]+(?:\.[\d]{1,2})?)/);
+        const match = text.match(/([£$])\s*([\d]+(?:\.[\d]{1,2})?)/);
         if (match) {
-          price = parseFloat(match[1]);
-          console.log('[Sally] Found price (broad search): £' + price.toFixed(2));
+          price = parseFloat(match[2]);
+          console.log('[Sally] Found price (broad search):', match[1] + price.toFixed(2));
           break;
         }
       }
@@ -1500,6 +1454,12 @@
    * Find the add to cart button within a product card
    */
   function findAddButton(product) {
+    const catalog = sallyCatalog();
+    if (catalog && typeof catalog.findAddButton === 'function') {
+      const fromCatalog = catalog.findAddButton(product, window.location.href);
+      if (fromCatalog) return fromCatalog;
+    }
+
     const host = window.location.hostname;
     let selectors = [];
     
@@ -1615,9 +1575,12 @@
         // Generic
         'button[class*="add"]'
       ];
-    } else if (host.includes('aldi.co.uk')) {
+    } else if (host.includes('aldi.co.uk') || host.includes('aldi.us')) {
       selectors = [
-        // Aldi 2024/2025 selectors
+        // Aldi UK tiles and Aldi US Instacart storefront
+        'button[aria-label*="Add to cart"]',
+        'button[aria-label*="Add to Cart"]',
+        'button[data-testid*="addItem"]',
         '.product-tile__add-to-cart',
         '[class*="add-to-cart"]',
         '[class*="AddToCart"]',
@@ -2075,7 +2038,7 @@
    * Report item added successfully
    */
   function reportItemAdded(item, productName, price) {
-    console.log('[Sally] Item added:', item.name, '->', productName, '£' + price);
+    console.log('[Sally] Item added:', item.name, '->', productName, moneyPrefix() + price);
     
     // Log trolley count for debugging
     const trolleyCount = getTrolleyCount();
@@ -2147,9 +2110,11 @@
    */
   function goToCheckout() {
     const host = window.location.hostname;
-    let checkoutUrl;
+    const variant = sallyVariant()
+      || (currentTask?.country ? sallyCatalog()?.getVariant(currentTask.store, currentTask.country) : null);
+    let checkoutUrl = variant?.cartUrl || null;
     
-    if (host.includes('tesco.com')) {
+    if (!checkoutUrl && host.includes('tesco.com')) {
       checkoutUrl = 'https://www.tesco.com/groceries/en-GB/trolley';
     } else if (host.includes('sainsburys.co.uk')) {
       checkoutUrl = 'https://www.sainsburys.co.uk/gol-ui/trolley';
@@ -2396,7 +2361,7 @@
       const icon = item.status === 'added' ? ICONS.check : 
                    item.status === 'failed' ? ICONS.x : 
                    item.status === 'searching' ? ICONS.clock : ICONS.circle;
-      const price = item.price ? `£${item.price.toFixed(2)}` : '';
+      const price = item.price ? `${moneyPrefix()}${item.price.toFixed(2)}` : '';
       
       return `
         <div class="heysalad-item">

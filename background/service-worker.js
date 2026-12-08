@@ -20,28 +20,9 @@ const SALLY_TAB_GROUP_TITLE = 'Sally';
 const SALLY_TAB_GROUP_COLOR = 'orange';
 
 // Import WebSocket client
-importScripts('websocket-client.js');
+importScripts('websocket-client.js', '../shared/store-catalog.js');
 
-// Store URLs for manual fallback
-const STORE_URLS = {
-  tesco: 'https://www.tesco.com/groceries/',
-  sainsburys: 'https://www.sainsburys.co.uk/gol-ui/',
-  asda: 'https://groceries.asda.com/',
-  ocado: 'https://www.ocado.com/',
-  waitrose: 'https://www.waitrose.com/ecom/shop/',
-  morrisons: 'https://groceries.morrisons.com/',
-  aldi: 'https://www.aldi.co.uk/'
-};
-
-const CART_URLS = {
-  tesco: 'https://www.tesco.com/groceries/en-GB/trolley',
-  sainsburys: 'https://www.sainsburys.co.uk/gol-ui/trolley',
-  asda: 'https://groceries.asda.com/trolley',
-  ocado: 'https://www.ocado.com/webshop/getBasket.do',
-  waitrose: 'https://www.waitrose.com/ecom/shop/trolley',
-  morrisons: 'https://groceries.morrisons.com/trolley',
-  aldi: 'https://www.aldi.co.uk/trolley'
-};
+const CONTENT_SCRIPT_FILES = ['shared/store-catalog.js', 'content-scripts/base.js'];
 
 // WebSocket client instance
 let wsClient = null;
@@ -138,12 +119,10 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
   
   // Check if this is a supermarket URL
   const url = tab.url || '';
-  const isSupported = url.includes('tesco.com') || 
-                      url.includes('sainsburys.co.uk') || 
-                      url.includes('asda.com') || 
-                      url.includes('ocado.com') || 
-                      url.includes('waitrose.com');
-  
+  const isSupported = typeof SallyStores !== 'undefined'
+    ? SallyStores.isSupportedUrl(url)
+    : false;
+
   if (!isSupported) return;
   
   console.log('[Sally] Tab updated, re-injecting content script:', url);
@@ -152,7 +131,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, changeInfo, tab) => {
     // Inject content script
     await chrome.scripting.executeScript({
       target: { tabId },
-      files: ['content-scripts/base.js']
+      files: CONTENT_SCRIPT_FILES
     });
     
     // Also inject CSS
@@ -497,6 +476,48 @@ async function startShopping(data) {
     return { success: false, error: 'Items are required' };
   }
 
+  // Get the current active tab before entitlement so a region mismatch
+  // can be offered without starting a shop on the wrong country's site.
+  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
+
+  if (!activeTab) {
+    return { success: false, error: 'No active tab found. Please open a supermarket website first.' };
+  }
+
+  const preference = typeof SallyStores !== 'undefined' ? await SallyStores.readPreference() : null;
+  const decision = typeof SallyStores !== 'undefined'
+    ? SallyStores.planShopping({
+        tabUrl: activeTab.url,
+        requestedStore: store,
+        preference,
+        acceptOpenSite: data.acceptOpenSite === true,
+      })
+    : {
+        status: 'needs-preference',
+        message: 'Choose a country and default store in Sally. Nothing is saved until you do.',
+      };
+
+  console.log('[Sally] Store plan:', {
+    currentUrl: activeTab.url,
+    status: decision.status,
+    store: decision.store,
+    country: decision.country,
+    providedStore: store,
+  });
+
+  if (decision.status === 'switch-required') {
+    return {
+      success: false,
+      switchRequired: true,
+      offer: decision.offer,
+      error: decision.message,
+    };
+  }
+
+  if (decision.status !== 'ready') {
+    return { success: false, error: decision.message };
+  }
+
   const entitlement = await ensureAutomationAccess();
   if (!entitlement.allowed) {
     return {
@@ -507,50 +528,19 @@ async function startShopping(data) {
       upgradeUrl: entitlement.upgradeUrl,
     };
   }
-  
-  // Get the current active tab
-  const [activeTab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  
-  if (!activeTab) {
-    return { success: false, error: 'No active tab found. Please open a supermarket website first.' };
+
+  if (decision.savePreference && typeof SallyStores !== 'undefined') {
+    await SallyStores.writePreference(decision.savePreference);
   }
-  
-  // Detect which store we're on from the URL
-  const detectedStore = detectStore(activeTab.url);
-  
-  console.log('[Sally] Store detection:', {
-    currentUrl: activeTab.url,
-    detectedStore,
-    providedStore: store,
-  });
-  
-  // FIXED: Smart store handling
-  // 1. Always use the store from mobile app (if provided)
-  // 2. If no store provided, use detected store or default to Ocado
-  // 3. If user is on wrong store, navigate to correct one
-  
-  let finalStore = store || detectedStore || 'ocado'; // Use mobile app's choice, or detected, or default
-  
-  if (detectedStore && store && store !== detectedStore) {
-    // User wants a different store than they're on - navigate to it
-    console.log('[Sally] 🔄 Store mismatch - navigating from', detectedStore, 'to', store);
-    // Don't throw error - just navigate
-    finalStore = store;
-  } else if (detectedStore) {
-    // Use the detected store (either matches user's selection or user had no preference)
-    finalStore = detectedStore;
-    console.log('[Sally] ✅ Using detected store:', finalStore);
-  } else {
-    // Not on any supported store - will need to navigate
-    console.log('[Sally] 🔄 Not on a supported store, will navigate to:', finalStore);
-  }
-  
-  const cartUrl = CART_URLS[finalStore];
+
+  const finalStore = decision.store;
+  const cartUrl = decision.cartUrl;
   
   // Create task record
   const task = {
     id: crypto.randomUUID(),
     store: finalStore,
+    country: decision.country,
     items: items.map(item => ({ 
       name: item.name || item, 
       quantity: item.quantity || 1,
@@ -564,15 +554,15 @@ async function startShopping(data) {
     mode: 'local',
     tabId: activeTab.id,
     cartUrl,
+    navigateToStore: decision.navigate === true,
     sessionId // Store session ID for progress updates
   };
   
   await chrome.storage.local.set({ currentTask: task });
   await groupTabForSally(activeTab.id, activeTab.windowId);
   
-  console.log('[Sally] Starting LOCAL shopping in current tab for', finalStore, 'with', items.length, 'items');
+  console.log('[Sally] Starting LOCAL shopping in current tab for', decision.label, 'with', items.length, 'items');
   console.log('[Sally] Current URL:', activeTab.url);
-  console.log('[Sally] Detected store:', detectedStore, '| Final store:', finalStore);
   
   // 🚀 NEW: Initialize WebSocket for real-time updates
   if (sessionId && typeof ShoppingWebSocketClient !== 'undefined') {
@@ -584,24 +574,20 @@ async function startShopping(data) {
   }
   
   try {
-    // FIXED: Only navigate to store if we're not already on a supported store
-    if (!detectedStore) {
-      console.log('[Sally] Not on a supported store, navigating to', finalStore);
-      const storeUrl = STORE_URLS[finalStore];
-      await chrome.tabs.update(activeTab.id, { url: storeUrl });
-      
-      // Wait for navigation to complete
+    if (decision.navigate) {
+      console.log('[Sally] Opening chosen store:', decision.homeUrl);
+      await chrome.tabs.update(activeTab.id, { url: decision.homeUrl });
       await waitForTabLoad(activeTab.id);
-      console.log('[Sally] Navigation to', finalStore, 'completed');
+      console.log('[Sally] Navigation to', decision.label, 'completed');
     } else {
-      console.log('[Sally] Already on', detectedStore, '- no navigation needed');
+      console.log('[Sally] Already on', decision.label, '- no navigation needed');
     }
     
     // Inject content script if needed
     try {
       await chrome.scripting.executeScript({
         target: { tabId: activeTab.id },
-        files: ['content-scripts/base.js']
+        files: CONTENT_SCRIPT_FILES
       });
       console.log('[Sally] Content script injected successfully');
     } catch (e) {
@@ -630,8 +616,11 @@ async function startShopping(data) {
       success: true, 
       taskId: task.id,
       store: finalStore,
+      country: decision.country,
+      storeLabel: decision.label,
+      cartUrl,
       mode: 'local',
-      message: `Shopping started! Adding ${items.length} items to your ${finalStore} cart...`
+      message: `Shopping started! Adding ${items.length} items to your ${decision.label} cart...`
     };
     
   } catch (error) {
@@ -655,44 +644,17 @@ async function startShopping(data) {
  * Detect which store the user is on based on URL
  */
 function detectStore(url) {
-  if (!url) return null;
-  
-  const urlLower = url.toLowerCase();
-  
-  if (urlLower.includes('tesco.com')) return 'tesco';
-  if (urlLower.includes('sainsburys.co.uk')) return 'sainsburys';
-  if (urlLower.includes('asda.com')) return 'asda';
-  if (urlLower.includes('ocado.com')) return 'ocado';
-  if (urlLower.includes('waitrose.com')) return 'waitrose';
-  if (urlLower.includes('morrisons.com')) return 'morrisons';
-  if (urlLower.includes('aldi.co.uk')) return 'aldi';
-  
-  return null;
+  if (typeof SallyStores === 'undefined') return null;
+  return SallyStores.detectSite(url)?.storeId || null;
 }
 
 /**
- * Get search URL for a store
+ * Search URL for a store in a specific country.
+ * Country is required so Aldi US is not rewritten to aldi.co.uk.
  */
-function getSearchUrl(store, query) {
-  const encodedQuery = encodeURIComponent(query);
-  switch (store) {
-    case 'tesco':
-      return `https://www.tesco.com/groceries/en-GB/search?query=${encodedQuery}`;
-    case 'sainsburys':
-      return `https://www.sainsburys.co.uk/gol-ui/SearchResults/${encodedQuery}`;
-    case 'asda':
-      return `https://groceries.asda.com/search/${encodedQuery}`;
-    case 'ocado':
-      return `https://www.ocado.com/search?q=${encodedQuery}`;
-    case 'waitrose':
-      return `https://www.waitrose.com/ecom/shop/search?searchTerm=${encodedQuery}`;
-    case 'morrisons':
-      return `https://groceries.morrisons.com/search?q=${encodedQuery}`;
-    case 'aldi':
-      return `https://www.aldi.co.uk/search?q=${encodedQuery}`;
-    default:
-      return STORE_URLS[store];
-  }
+function getSearchUrl(store, query, country) {
+  if (typeof SallyStores === 'undefined') return null;
+  return SallyStores.searchUrl(store, country, query);
 }
 
 /**
