@@ -725,6 +725,29 @@ body {
   margin-top: 12px;
 }
 
+.preference-status {
+  min-height: 1.2em;
+  margin-bottom: 0;
+}
+
+.site-mismatch {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--light-peach);
+  border: 1px solid var(--dark-peach);
+}
+
+.site-mismatch p {
+  font-size: 13px;
+  line-height: 1.45;
+  margin-bottom: 12px;
+}
+
+.site-mismatch .button-group {
+  margin-top: 0;
+}
+
 
 /* QR Scanner Styles */
 .qr-card {

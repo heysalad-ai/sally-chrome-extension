@@ -26,12 +26,37 @@ jobs:
           base_perms="$(git show "$BASE_REF:manifest.json" | jq -c '{permissions: (.permissions // []), host_permissions: (.host_permissions // [])}')"
           head_perms="$(jq -c '{permissions: (.permissions // []), host_permissions: (.host_permissions // [])}' manifest.json)"
 
-          if [ "$base_perms" != "$head_perms" ]; then
-            echo "Manifest permissions changed."
-            echo "Base: $base_perms"
-            echo "Head: $head_perms"
-            echo "Add explicit PR rationale for permission changes."
+          if [ "$base_perms" = "$head_perms" ]; then
+            echo "No permission changes detected."
+            exit 0
+          fi
+
+          echo "Manifest permissions changed."
+          echo "Base: $base_perms"
+          echo "Head: $head_perms"
+
+          RATIONALE=".github/manifest-permission-rationale.md"
+          if [ ! -f "$RATIONALE" ]; then
+            echo "Add ${RATIONALE} naming every added or removed permission."
             exit 1
           fi
 
-          echo "No permission changes detected."
+          BASE_REF="$BASE_REF" python3 - <<'PY'
+          import json, os, pathlib, subprocess, sys
+          base_ref = os.environ["BASE_REF"]
+          base = json.loads(subprocess.check_output(["git", "show", f"{base_ref}:manifest.json"], text=True))
+          head = json.loads(pathlib.Path("manifest.json").read_text())
+          rationale = pathlib.Path(".github/manifest-permission-rationale.md").read_text()
+          missing = []
+          for key in ("permissions", "host_permissions"):
+              before = set(base.get(key) or [])
+              after = set(head.get(key) or [])
+              for item in sorted(before.symmetric_difference(after)):
+                  if item not in rationale:
+                      missing.append(f"{key}: {item}")
+          if missing:
+              print("These permission changes are not named in the rationale:")
+              print("\n".join(missing))
+              sys.exit(1)
+          print("Permission changes are covered by the rationale.")
+          PY

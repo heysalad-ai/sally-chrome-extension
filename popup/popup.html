@@ -71,6 +71,31 @@
         <button id="logout-btn" class="btn btn-text">Sign out</button>
       </div>
 
+      <div id="store-preference-card" class="card">
+        <h3>Default store</h3>
+        <p class="hint">Change this any time. Sally remembers it in this browser after you reload.</p>
+        <div class="input-group">
+          <label for="country-select">Country / region</label>
+          <select id="country-select">
+            <option value="">Choose country…</option>
+          </select>
+        </div>
+        <div class="input-group">
+          <label for="default-store-select">Default store</label>
+          <select id="default-store-select">
+            <option value="">Choose store…</option>
+          </select>
+        </div>
+        <p id="store-preference-status" class="hint preference-status" aria-live="polite"></p>
+        <div id="site-mismatch" class="site-mismatch hidden">
+          <p id="site-mismatch-text"></p>
+          <div class="button-group">
+            <button id="switch-site-btn" class="btn btn-primary" type="button">Switch to this site</button>
+            <button id="open-target-store-btn" class="btn btn-secondary" type="button">Open saved store</button>
+          </div>
+        </div>
+      </div>
+
       <div id="plan-card" class="card plan-card">
         <div class="plan-header-row">
           <div>
@@ -130,7 +155,7 @@
             <option value="ocado">Ocado</option>
             <option value="waitrose">Waitrose</option>
           </select>
-          <p class="hint">💡 Navigate to a supermarket site first, then click "Let Sally Shop!"</p>
+          <p class="hint">Uses your default store unless you pick another one for this list. Sally asks before leaving a site that doesn't match.</p>
         </div>
         
         <div class="input-group">
@@ -139,7 +164,7 @@
         </div>
         
         <div class="input-group">
-          <label for="postcode-input">Delivery Postcode (optional)</label>
+          <label for="postcode-input" id="postcode-label">Delivery Postcode (optional)</label>
           <input type="text" id="postcode-input" placeholder="SW1A 1AA">
         </div>
         
@@ -279,7 +304,7 @@
     </section>
 
     <footer class="footer">
-      <p>Sally by HeySalad® v1.0</p>
+      <p>Sally by HeySalad® v1.0.8</p>
       <div class="footer-links">
         <a href="https://chat.heysalad.app" target="_blank">Chat</a>
         <a href="https://heysalad.app/help" target="_blank">Help</a>
@@ -290,6 +315,7 @@
   <script src="jsqr.min.js"></script>
   <script src="qrcode.min.js"></script>
   <script src="qr-scanner.js"></script>
+  <script src="../shared/store-catalog.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>

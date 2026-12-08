@@ -22,6 +22,14 @@ const taskForm = document.getElementById('task-form');
 const taskStatus = document.getElementById('task-status');
 const taskComplete = document.getElementById('task-complete');
 const storeSelect = document.getElementById('store-select');
+const countrySelect = document.getElementById('country-select');
+const defaultStoreSelect = document.getElementById('default-store-select');
+const preferenceStatus = document.getElementById('store-preference-status');
+const siteMismatch = document.getElementById('site-mismatch');
+const siteMismatchText = document.getElementById('site-mismatch-text');
+const switchSiteBtn = document.getElementById('switch-site-btn');
+const openTargetStoreBtn = document.getElementById('open-target-store-btn');
+const postcodeLabel = document.getElementById('postcode-label');
 const itemsInput = document.getElementById('items-input');
 const postcodeInput = document.getElementById('postcode-input');
 const startBtn = document.getElementById('start-btn');
@@ -46,6 +54,10 @@ const clearActivityBtn = document.getElementById('clear-activity-btn');
 
 let currentUser = null;
 let currentTask = null;
+let currentPreference = null;
+let currentMismatchOffer = null;
+let pendingShopAfterSwitch = false;
+let acceptNextOpenSite = false;
 let timerInterval = null;
 let qrScanner = null;
 const pendingSoftConfirmations = new Map();
@@ -55,11 +67,20 @@ let activityStateSnapshot = {};
 // Initialize
 document.addEventListener('DOMContentLoaded', async () => {
   await checkAuthStatus();
+  await loadStorePreferences();
   await checkTaskStatus();
   await loadStats();
   await loadSavedLists();
   await loadActivityFeed();
   setupEventListeners();
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshSiteMismatch();
+  });
+  if (chrome.tabs?.onUpdated) {
+    chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
+      if (changeInfo.status === 'complete') refreshSiteMismatch();
+    });
+  }
 });
 
 // Load and display user stats
@@ -154,7 +175,9 @@ async function loadSavedLists() {
       sainsburys: "Sainsbury's",
       asda: 'ASDA',
       ocado: 'Ocado',
-      waitrose: 'Waitrose'
+      waitrose: 'Waitrose',
+      morrisons: 'Morrisons',
+      aldi: 'Aldi'
     };
     
     container.innerHTML = completedTasks.map((task, index) => {
@@ -167,7 +190,7 @@ async function loadSavedLists() {
       return `
         <div class="saved-list-item" data-index="${index}">
           <div class="saved-list-info">
-            <div class="saved-list-store">${storeNames[task.store] || task.store}</div>
+            <div class="saved-list-store">${globalThis.SallyStores ? globalThis.SallyStores.formatLabel(task.store, task.country) : (storeNames[task.store] || task.store)}</div>
             <div class="saved-list-meta">${dateStr}${duration ? ` • ${duration}` : ''}</div>
           </div>
           <span class="saved-list-count">${addedCount}/${itemCount}</span>
@@ -292,6 +315,11 @@ function setupEventListeners() {
     });
   }
   startBtn.addEventListener('click', handleStartShopping);
+  if (countrySelect) countrySelect.addEventListener('change', handleCountryChange);
+  if (defaultStoreSelect) defaultStoreSelect.addEventListener('change', handleDefaultStoreChange);
+  if (storeSelect) storeSelect.addEventListener('change', () => refreshSiteMismatch());
+  if (switchSiteBtn) switchSiteBtn.addEventListener('click', handleSwitchSite);
+  if (openTargetStoreBtn) openTargetStoreBtn.addEventListener('click', handleOpenTargetStore);
   stopBtn.addEventListener('click', handleStopShopping);
   viewCartBtn.addEventListener('click', handleViewCart);
   newTaskBtn.addEventListener('click', handleNewTask);
@@ -470,10 +498,168 @@ function updateSubscriptionUI(plan) {
   }
 }
 
+function storeCatalog() {
+  return globalThis.SallyStores || null;
+}
+
+function fillSelect(select, options, selected, blankLabel) {
+  if (!select) return;
+  const markup = [];
+  if (blankLabel) markup.push(`<option value="">${blankLabel}</option>`);
+  options.forEach((option) => {
+    markup.push(`<option value="${option.id}">${option.name}</option>`);
+  });
+  select.innerHTML = markup.join('');
+  select.value = selected && options.some((option) => option.id === selected) ? selected : '';
+}
+
+function setPreferenceStatus(text) {
+  if (preferenceStatus) preferenceStatus.textContent = text;
+}
+
+function applyDeliveryField(country) {
+  const field = storeCatalog()?.deliveryField(country);
+  if (!field) return;
+  if (postcodeLabel) postcodeLabel.textContent = field.label;
+  if (postcodeInput) postcodeInput.placeholder = field.placeholder;
+}
+
+async function queryActiveTab() {
+  let [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.url) {
+    const [focused] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    if (focused) tab = focused;
+  }
+  return tab || null;
+}
+
+async function loadStorePreferences() {
+  const catalog = storeCatalog();
+  if (!catalog || !countrySelect || !defaultStoreSelect) return;
+
+  currentPreference = await catalog.readPreference();
+  const country = currentPreference?.country || '';
+  fillSelect(countrySelect, catalog.listCountries(), country, 'Choose country…');
+  const stores = country ? catalog.storesForCountry(country) : [];
+  fillSelect(defaultStoreSelect, stores, currentPreference?.store || '', 'Choose store…');
+  fillSelect(storeSelect, stores, storeSelect?.value || '', 'Use default store');
+  applyDeliveryField(country);
+
+  if (currentPreference) {
+    setPreferenceStatus(`Saved: ${catalog.formatLabel(currentPreference.store, currentPreference.country)}. You can change this any time.`);
+  } else {
+    setPreferenceStatus('Nothing is saved yet. Choose a country and store, or switch to the site you have open.');
+  }
+
+  await refreshSiteMismatch();
+}
+
+async function handleCountryChange() {
+  const catalog = storeCatalog();
+  const country = countrySelect?.value;
+  if (!catalog || !country) return;
+
+  pendingShopAfterSwitch = false;
+  const stores = catalog.storesForCountry(country);
+  const store = stores.some((item) => item.id === defaultStoreSelect.value)
+    ? defaultStoreSelect.value
+    : catalog.defaultStoreForCountry(country);
+  fillSelect(defaultStoreSelect, stores, store, 'Choose store…');
+  fillSelect(storeSelect, stores, '', 'Use default store');
+  applyDeliveryField(country);
+
+  const saved = await catalog.writePreference({ country, store });
+  currentPreference = saved;
+  if (saved) setPreferenceStatus(`Saved: ${catalog.formatLabel(saved.store, saved.country)}.`);
+  await refreshSiteMismatch();
+}
+
+async function handleDefaultStoreChange() {
+  const catalog = storeCatalog();
+  const country = countrySelect?.value;
+  const store = defaultStoreSelect?.value;
+  if (!catalog || !country || !store) return;
+
+  pendingShopAfterSwitch = false;
+  const saved = await catalog.writePreference({ country, store });
+  currentPreference = saved;
+  if (saved) setPreferenceStatus(`Saved: ${catalog.formatLabel(saved.store, saved.country)}.`);
+  fillSelect(storeSelect, catalog.storesForCountry(country), storeSelect?.value || '', 'Use default store');
+  await refreshSiteMismatch();
+}
+
+function showMismatchOffer(offer) {
+  if (!siteMismatch || !offer) return;
+  currentMismatchOffer = offer;
+  siteMismatch.classList.remove('hidden');
+  if (siteMismatchText) siteMismatchText.textContent = offer.message;
+  if (switchSiteBtn) switchSiteBtn.textContent = `Switch to ${offer.detected.label}`;
+  if (openTargetStoreBtn) openTargetStoreBtn.textContent = `Open ${offer.target.label}`;
+}
+
+async function refreshSiteMismatch() {
+  const catalog = storeCatalog();
+  if (!catalog || !siteMismatch) return;
+
+  try {
+    const tab = await queryActiveTab();
+    const decision = catalog.planShopping({
+      tabUrl: tab?.url,
+      requestedStore: storeSelect?.value || null,
+      preference: currentPreference,
+    });
+
+    if (decision.status !== 'switch-required') {
+      currentMismatchOffer = null;
+      siteMismatch.classList.add('hidden');
+      return;
+    }
+
+    showMismatchOffer(decision.offer);
+  } catch (error) {
+    console.error('Store mismatch check failed:', error);
+  }
+}
+
+async function handleSwitchSite() {
+  const catalog = storeCatalog();
+  const detected = currentMismatchOffer?.detected;
+  if (!catalog || !detected) return;
+
+  const saved = await catalog.writePreference({
+    country: detected.country,
+    store: detected.store,
+  });
+  currentPreference = saved;
+  if (storeSelect) storeSelect.value = '';
+  await loadStorePreferences();
+
+  if (pendingShopAfterSwitch) {
+    pendingShopAfterSwitch = false;
+    acceptNextOpenSite = true;
+    await handleStartShopping();
+  }
+}
+
+async function handleOpenTargetStore() {
+  const target = currentMismatchOffer?.target;
+  if (!target?.homeUrl) return;
+  pendingShopAfterSwitch = false;
+
+  const tab = await queryActiveTab();
+  if (tab?.id) {
+    await chrome.tabs.update(tab.id, { url: target.homeUrl });
+  } else {
+    await chrome.tabs.create({ url: target.homeUrl });
+  }
+}
+
 async function handleStartShopping() {
   const store = storeSelect.value;
   const itemsText = itemsInput.value.trim();
   const postcode = postcodeInput.value.trim();
+  const acceptOpenSite = acceptNextOpenSite;
+  acceptNextOpenSite = false;
   
   // Store is now optional - we'll detect from current tab
   if (!itemsText) {
@@ -493,14 +679,22 @@ async function handleStartShopping() {
   try {
     const response = await chrome.runtime.sendMessage({
       type: 'START_SHOPPING',
-      data: { store: store || undefined, items, deliveryPostcode: postcode || undefined }
+      data: {
+        store: store || undefined,
+        items,
+        deliveryPostcode: postcode || undefined,
+        acceptOpenSite,
+      }
     });
     
     if (response.success) {
       activityStateSnapshot = {};
+      pendingShopAfterSwitch = false;
       currentTask = {
         id: response.taskId,
         store: response.store,
+        country: response.country,
+        cartUrl: response.cartUrl,
         items: items.map(i => ({ ...i, status: 'pending' })),
         status: 'shopping',
         mode: response.mode
@@ -508,7 +702,7 @@ async function handleStartShopping() {
       await addActivityEvent({
         kind: 'shopping',
         title: 'Shopping started',
-        text: `Sally started shopping ${items.length} item${items.length === 1 ? '' : 's'} at ${response.store}.`,
+        text: `Sally started shopping ${items.length} item${items.length === 1 ? '' : 's'} at ${response.storeLabel || response.store}.`,
         tone: 'success',
         icon: '🛒',
         actions: [
@@ -517,6 +711,10 @@ async function handleStartShopping() {
       });
       showTaskStatus();
       updateTaskUI(currentTask);
+    } else if (response.switchRequired) {
+      pendingShopAfterSwitch = true;
+      if (response.offer) showMismatchOffer(response.offer);
+      showUserNotice(response.error || 'This page does not match your saved store.', 'warning');
     } else {
       // Show helpful error message
       if (response.upgradeRequired) {
@@ -564,17 +762,12 @@ async function handleStopShopping() {
 }
 
 function handleViewCart() {
-  if (currentTask && currentTask.store) {
-    const cartUrls = {
-      tesco: 'https://www.tesco.com/groceries/en-GB/trolley',
-      sainsburys: 'https://www.sainsburys.co.uk/gol-ui/trolley',
-      asda: 'https://groceries.asda.com/trolley',
-      ocado: 'https://www.ocado.com/webshop/getBasket.do',
-      waitrose: 'https://www.waitrose.com/ecom/shop/trolley'
-    };
-    const url = cartUrls[currentTask.store];
-    if (url) chrome.tabs.create({ url });
-  }
+  if (!currentTask || !currentTask.store) return;
+  const catalog = globalThis.SallyStores;
+  const url = currentTask.cartUrl
+    || catalog?.cartUrl(currentTask.store, currentTask.country)
+    || catalog?.cartUrl(currentTask.store, 'GB');
+  if (url) chrome.tabs.create({ url });
 }
 
 function handleNewTask() {
@@ -1459,6 +1652,13 @@ async function startShoppingWithProgressUpdates(sessionId, items, store) {
       }
     });
     
+    if (response?.switchRequired) {
+      pendingShopAfterSwitch = true;
+      if (response.offer) showMismatchOffer(response.offer);
+      showUserNotice(response.error || 'This page does not match your saved store.', 'warning');
+      return;
+    }
+
     if (!response.success) {
       throw new Error(response.error || 'Failed to start shopping');
     }
@@ -1733,10 +1933,11 @@ function logTaskActivity(previousTask, nextTask) {
 
     if (item.status === 'added' && activityStateSnapshot[key] !== 'added') {
       activityStateSnapshot[key] = 'added';
+      const symbol = nextTask.country === 'US' ? '$' : '£';
       addActivityEvent({
         kind: 'shopping',
         title: 'Added to cart',
-        text: `${item.name}${item.price ? ` for £${item.price.toFixed(2)}` : ''} was added to the cart.`,
+        text: `${item.name}${item.price ? ` for ${symbol}${item.price.toFixed(2)}` : ''} was added to the cart.`,
         tone: 'success',
         icon: '✅',
       });

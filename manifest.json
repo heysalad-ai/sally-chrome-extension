@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "Sally by HeySalad®",
   "short_name": "Sally",
-  "version": "1.0.7",
-  "description": "Meet Sally, your AI shopping assistant. She adds groceries to your cart automatically at UK supermarkets.",
+  "version": "1.0.8",
+  "description": "Meet Sally, your AI shopping assistant. She adds groceries to your cart at UK supermarkets and Aldi in the US.",
   "author": "HeySalad Payments Ltd",
   "homepage_url": "https://heysalad.app",
   
@@ -53,6 +53,9 @@
     "https://groceries.morrisons.com/*",
     "https://www.morrisons.com/*",
     "https://www.aldi.co.uk/*",
+    "https://www.aldi.us/*",
+    "https://aldi.us/*",
+    "https://shop.aldi.us/*",
     "https://oauth.heysalad.app/*",
     "https://shopping-agent.heysalad-o.workers.dev/*",
     "https://sally-api.heysalad.app/*",
@@ -70,9 +73,12 @@
         "https://www.waitrose.com/*",
         "https://groceries.morrisons.com/*",
         "https://www.morrisons.com/*",
-        "https://www.aldi.co.uk/*"
+        "https://www.aldi.co.uk/*",
+        "https://www.aldi.us/*",
+        "https://aldi.us/*",
+        "https://shop.aldi.us/*"
       ],
-      "js": ["content-scripts/base.js"],
+      "js": ["shared/store-catalog.js", "content-scripts/base.js"],
       "css": ["content-scripts/overlay.css"],
       "run_at": "document_end"
     }
