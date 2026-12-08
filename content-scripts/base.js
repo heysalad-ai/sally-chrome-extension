@@ -25,6 +25,14 @@
     return globalThis.SallyStores || null;
   }
 
+  // Match the registrable host only. includes() would also accept
+  // tesco.com.evil.example and nottesco.com.
+  function hostIs(hostname, domain) {
+    const host = String(hostname || '').toLowerCase();
+    const expected = String(domain || '').toLowerCase();
+    return host === expected || host.endsWith('.' + expected);
+  }
+
   function sallyVariant() {
     const catalog = sallyCatalog();
     if (!catalog || typeof catalog.variantForUrl !== 'function') return null;
@@ -596,7 +604,7 @@
       if (host.includes('ocado.com')) delay = 2500; // Reduced from 4000
       if (host.includes('tesco.com')) delay = 2000; // Reduced from 3500
       if (host.includes('morrisons.com')) delay = 2000;
-      if (host.includes('aldi.co.uk') || host.includes('aldi.us')) delay = 1200; // Aldi is fast
+      if (hostIs(host, 'aldi.co.uk') || hostIs(host, 'aldi.us')) delay = 1200; // Aldi is fast
       
       console.log('[Sally] Waiting', delay, 'ms for page to render on', host);
       
@@ -718,7 +726,7 @@
     const variant = sallyVariant();
     if (variant && typeof variant.buildSearchUrl === 'function') {
       searchUrl = variant.buildSearchUrl(query);
-    } else if (host.includes('tesco.com')) {
+    } else if (hostIs(host, 'tesco.com')) {
       searchUrl = `https://www.tesco.com/groceries/en-GB/search?query=${encodeURIComponent(query)}`;
     } else if (host.includes('sainsburys.co.uk')) {
       searchUrl = `https://www.sainsburys.co.uk/gol-ui/SearchResults/${encodeURIComponent(query)}`;
@@ -1215,7 +1223,7 @@
       }
     }
     
-    if (host.includes('aldi.us')) {
+    if (hostIs(host, 'aldi.us')) {
       const addButtons = document.querySelectorAll(
         'button[aria-label*="Add to cart"], button[aria-label*="Add to Cart"]'
       );
@@ -1342,7 +1350,7 @@
         '[class*="fop-price"]',
         '[class*="product-price"]:not([class*="unit"])'
       ];
-    } else if (host.includes('aldi.co.uk') || host.includes('aldi.us')) {
+    } else if (hostIs(host, 'aldi.co.uk') || hostIs(host, 'aldi.us')) {
       // Aldi UK and Aldi US (Instacart storefront): main price, not the unit price
       priceSelectors = [
         '.product-tile__price',
@@ -1575,7 +1583,7 @@
         // Generic
         'button[class*="add"]'
       ];
-    } else if (host.includes('aldi.co.uk') || host.includes('aldi.us')) {
+    } else if (hostIs(host, 'aldi.co.uk') || hostIs(host, 'aldi.us')) {
       selectors = [
         // Aldi UK tiles and Aldi US Instacart storefront
         'button[aria-label*="Add to cart"]',
@@ -2114,7 +2122,7 @@
       || (currentTask?.country ? sallyCatalog()?.getVariant(currentTask.store, currentTask.country) : null);
     let checkoutUrl = variant?.cartUrl || null;
     
-    if (!checkoutUrl && host.includes('tesco.com')) {
+    if (!checkoutUrl && hostIs(host, 'tesco.com')) {
       checkoutUrl = 'https://www.tesco.com/groceries/en-GB/trolley';
     } else if (host.includes('sainsburys.co.uk')) {
       checkoutUrl = 'https://www.sainsburys.co.uk/gol-ui/trolley';

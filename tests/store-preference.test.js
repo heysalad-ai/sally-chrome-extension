@@ -38,6 +38,22 @@ describe('store and country preference', () => {
       });
     });
 
+    test('matches store hosts without accepting lookalike domains', () => {
+      expect(SallyStores.hostnameMatches('www.tesco.com', 'tesco.com')).toBe(true);
+      expect(SallyStores.hostnameMatches('tesco.com', 'tesco.com')).toBe(true);
+      expect(SallyStores.hostnameMatches('secure.tesco.com', 'tesco.com')).toBe(true);
+      expect(SallyStores.hostnameMatches('nottesco.com', 'tesco.com')).toBe(false);
+      expect(SallyStores.hostnameMatches('tesco.com.evil.example', 'tesco.com')).toBe(false);
+      expect(SallyStores.hostnameMatches('www.aldi.co.uk', 'aldi.co.uk')).toBe(true);
+      expect(SallyStores.hostnameMatches('aldi.co.uk.attacker.com', 'aldi.co.uk')).toBe(false);
+      expect(SallyStores.hostnameMatches('www.aldi.us', 'aldi.us')).toBe(true);
+      expect(SallyStores.hostnameMatches('shop.aldi.us', 'aldi.us')).toBe(true);
+      expect(SallyStores.hostnameMatches('evilaldi.us', 'aldi.us')).toBe(false);
+      expect(SallyStores.detectSite('https://tesco.com.evil.example/groceries')).toBeNull();
+      expect(SallyStores.detectSite('https://nottesco.com/')).toBeNull();
+      expect(SallyStores.detectSite('https://aldi.co.uk.attacker.com/')).toBeNull();
+    });
+
     test('recognises Ocado as a UK-only store', () => {
       expect(SallyStores.detectSite('https://www.ocado.com/search?q=milk')).toMatchObject({
         storeId: 'ocado',

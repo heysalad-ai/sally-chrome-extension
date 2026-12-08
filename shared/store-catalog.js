@@ -208,8 +208,15 @@
     };
   }
 
+  function hostnameMatches(hostname, domain) {
+    const host = String(hostname || '').toLowerCase();
+    const expected = String(domain || '').toLowerCase();
+    if (!host || !expected) return false;
+    return host === expected || host.endsWith('.' + expected);
+  }
+
   function hostMatches(hostname, host) {
-    return hostname === host || hostname.endsWith(`.${host}`);
+    return hostnameMatches(hostname, host);
   }
 
   function detectSite(url) {
@@ -545,6 +552,7 @@
     countriesForStore,
     getVariant,
     detectSite,
+    hostnameMatches,
     variantForUrl,
     isSupportedUrl,
     isSearchUrl,
